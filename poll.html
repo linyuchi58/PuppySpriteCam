@@ -1,0 +1,72 @@
+<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<title>汪汪小精靈・即時作答</title><meta name="robots" content="noindex"><script src="lib/peerjs.min.js"></script><style>
+body{margin:0;font-family:"Microsoft JhengHei","PingFang TC","Noto Sans TC",sans-serif;background:#fff8e7;color:#2f3640}
+#top{background:#ff9f43;color:#fff;padding:10px 14px;font-size:18px;font-weight:bold;display:flex;justify-content:space-between;align-items:center}
+#top a{color:#fff;font-size:14px;text-decoration:underline;cursor:pointer}
+#app{padding:14px;max-width:640px;margin:0 auto}
+.msg{font-size:20px;text-align:center;margin-top:40px;line-height:1.6}
+.q{font-size:22px;font-weight:bold;background:#fff;border-radius:14px;padding:14px;margin-bottom:12px;white-space:pre-wrap;box-shadow:0 2px 6px #0001}
+.opt{display:block;width:100%;font-size:21px;font-weight:bold;color:#fff;border:0;border-radius:14px;padding:16px 12px;margin:8px 0;text-align:left;opacity:.92}
+.opt.on{outline:5px solid #2f3640;opacity:1}
+.opt.dim{opacity:.35}
+.go{display:block;width:100%;font-size:21px;font-weight:bold;background:#2f3640;color:#fff;border:0;border-radius:14px;padding:14px;margin-top:10px}
+textarea{width:100%;box-sizing:border-box;font-size:20px;border-radius:12px;padding:10px;border:2px solid #ccc;min-height:90px}
+.who{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+.who button{font-size:17px;padding:12px 2px;border-radius:12px;border:0;background:#fff;box-shadow:0 2px 4px #0002}
+.ok{font-size:20px;color:#10ac84;font-weight:bold;text-align:center;margin-top:10px}
+.big{font-size:44px;text-align:center;margin:10px}
+.bar{background:#dfe4ea;border-radius:8px;margin:4px 0 10px;height:22px;overflow:hidden}
+.bar div{height:100%;color:#fff;font-size:14px;padding-left:6px;box-sizing:border-box;white-space:nowrap}
+</style></head><body><div id="top"><span id="cls">汪汪小精靈・即時作答</span><a id="who" onclick="reset()"></a></div>
+<div id="app"><p class="msg">連線中…</p></div>
+<script>
+var K=localStorage.getItem('pk');if(!K){K=Math.random().toString(36).slice(2)+Date.now().toString(36);localStorage.setItem('pk',K)}
+var ME=localStorage.getItem('pno')||'',S=null,sel=[],lastQ='',view='',busy=false;
+var COL=['#e74c3c','#2e86de','#27ae60','#f39c12','#8e44ad','#16a085'],L='ABCDEF';
+function $(i){return document.getElementById(i)}
+function esc(t){return String(t).replace(/[&<>"]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
+function reset(){ME='';localStorage.removeItem('pno');view='';render()}
+var RM=(location.hash.match(/r=([A-Za-z0-9]+)/)||[])[1]||'',RELAY=!!RM,peer=null,conn=null,ok=false,pend={},sq=0,rt=null;
+function api(kind,body,cb){if(!RELAY){var x=new XMLHttpRequest();
+if(kind=='s')x.open('GET','/s?k='+K+'&n='+encodeURIComponent(ME)+'&t='+Date.now());else{x.open('POST','/a');x.setRequestHeader('Content-Type','application/json')}
+x.timeout=5000;x.onload=function(){var r=null;try{r=JSON.parse(x.responseText)}catch(e){}cb(r)};x.onerror=x.ontimeout=function(){cb(null)};x.send(kind=='s'?null:JSON.stringify(body));return}
+if(!ok){cb(null);return}var id=++sq;pend[id]=cb;try{conn.send(JSON.stringify({id:id,t:kind,k:K,n:ME,b:body}))}catch(e){delete pend[id];cb(null);return}
+setTimeout(function(){if(pend[id]){delete pend[id];cb(null)}},6000)}
+function relay(){ok=false;try{if(peer)peer.destroy()}catch(e){}if(typeof Peer=='undefined'){retry();return}
+peer=window.PEER_OPT?new Peer(window.PEER_OPT):new Peer();peer.on('open',function(){conn=peer.connect('puppysprite-poll-'+RM,{reliable:true});
+conn.on('open',function(){ok=true;view='';poll1()});
+conn.on('data',function(d){try{if(typeof d=='string')d=JSON.parse(d)}catch(e){return}var c=pend[d.id];if(c){delete pend[d.id];c(d.r)}});
+conn.on('close',retry);conn.on('error',retry)});peer.on('error',retry);peer.on('disconnected',retry)}
+function retry(){ok=false;if(rt)return;rt=setTimeout(function(){rt=null;relay()},3000)}
+function fail(){if(view=='fail')return;view='fail';$('app').innerHTML=RELAY?'<p class="big">🌐</p><p class="msg">正在透過網路連到老師的電腦…<br>（網路轉接，約需 5～10 秒）</p>':'<p class="msg">連不上老師的電腦…<br>請確認手機跟老師的電腦連同一個網路<br>（或請老師改用「🌐 網路轉接」）</p>'}
+function poll(){api('s',null,function(s){if(s){S=s;render()}else fail();setTimeout(poll,s?1500:2500)})}
+function poll1(){api('s',null,function(s){if(s){S=s;render()}})}
+function send(a){api('a',{k:K,n:ME,qid:S.q.qid,a:a},function(){view='';poll1()})}
+function pick(i){if(!S.open)return;var q=S.q;if(q.type=='multi'){var p=sel.indexOf(i);if(p<0)sel.push(i);else sel.splice(p,1);view='';render()}else{sel=[i];send([i])}}
+function render(){if(!S)return;$('cls').textContent=S.cls?('📝 '+S.cls):'汪汪小精靈・即時作答';
+var nm='';if(S.named){for(var j=0;j<S.roster.length;j++){if(String(S.roster[j][0])==ME)nm=S.roster[j][0]+' '+S.roster[j][1]}}
+$('who').textContent=nm?(nm+'（換人）'):'';
+if(S.named&&!nm){var key='who'+S.roster.length;if(view==key)return;view=key;var h='<p class="msg" style="margin-top:6px">請點你的座號</p><div class="who">';
+for(var i=0;i<S.roster.length;i++){h+='<button onclick="ME=\''+S.roster[i][0]+'\';localStorage.setItem(\'pno\',ME);view=\'\';poll1()">'+S.roster[i][0]+'<br>'+esc(S.roster[i][1])+'</button>'}
+$('app').innerHTML=h+'</div>';return}
+var q=S.q;if(!q){if(view!='wait'){view='wait';$('app').innerHTML='<p class="big">🐶</p><p class="msg">等老師出題…</p>'}return}
+if(q.qid!=lastQ){lastQ=q.qid;sel=[];view=''}
+var mine=S.mine,key=q.qid+'|'+S.open+'|'+S.reveal+'|'+JSON.stringify(mine)+'|'+sel.join(',')+'|'+JSON.stringify(S.counts||'');
+if(key==view)return;if(q.type=='text'&&S.open&&document.activeElement&&document.activeElement.tagName=='TEXTAREA')return;view=key;
+var h='<div class="q">'+esc(q.text||'（請看黑板上的題目）')+'</div>';
+if(q.type=='text'){h+='<textarea id="ta" maxlength="120" placeholder="在這裡輸入答案"'+(S.open?'':' disabled')+'>'+esc(typeof mine=='string'?mine:'')+'</textarea>';
+if(S.open)h+='<button class="go" onclick="var v=$(\'ta\').value.trim();if(v)send(v)">送出</button>'}
+else{var cur=(mine&&mine.length!==undefined&&typeof mine!='string')?mine:[];var show=(q.type=='multi'&&S.open)?sel:cur;
+for(var i=0;i<q.opts.length;i++){var on=show.indexOf(i)>=0,cls='opt'+(on?' on':'')+((S.reveal&&S.ans.length&&S.ans.indexOf(i)<0)?' dim':'');
+h+='<button class="'+cls+'" style="background:'+COL[i%6]+'" onclick="pick('+i+')">'+L[i]+'　'+esc(q.opts[i])+(S.reveal&&S.ans.indexOf(i)>=0?'　✅':'')+'</button>';
+if(S.reveal&&S.counts){var tot=0;for(var k=0;k<S.counts.length;k++)tot+=S.counts[k];var pc=tot?Math.round(S.counts[i]*100/tot):0;
+h+='<div class="bar"><div style="width:'+Math.max(pc,4)+'%;background:'+COL[i%6]+'">'+S.counts[i]+' 人</div></div>'}}
+if(q.type=='multi'&&S.open)h+='<button class="go" onclick="if(sel.length)send(sel.slice().sort())">送出</button>'}
+if(mine!==null&&mine!==undefined&&!S.reveal)h+='<p class="ok">✔ 已送出'+(S.open?'（還可以改）':'')+'</p>';
+if(!S.open&&!S.reveal)h+='<p class="msg">⏸ 老師停止作答了</p>';
+if(S.reveal&&S.ans.length&&q.type!='text'){var ok=mine&&typeof mine!='string'&&JSON.stringify(mine.slice().sort())==JSON.stringify(S.ans.slice().sort());
+h+='<p class="big">'+(mine==null?'🙈':(ok?'🎉':'💪'))+'</p><p class="msg" style="margin-top:0">'+(mine==null?'這題你沒有作答':(ok?'答對了！':'正確答案是 '+S.ans.map(function(i){return L[i]}).join('、')))+'</p>'}
+$('app').innerHTML=h}
+if(RELAY)relay();poll();
+</script></body></html>
