@@ -46,6 +46,13 @@ main{padding:0 12px calc(24px + var(--safe-b))}
 /* 提醒橫幅 */
 #alert{margin:12px 0 0;border-radius:16px;padding:14px;background:#fff4e0;border:2px solid #f0932b;}
 #alert h3{margin:0 0 6px;font-size:17px;color:#c0392b}
+/* 照片一直傳不到電腦：重新配對提示 */
+#repair{scroll-margin-top:90px;margin:12px 0 0;border-radius:16px;padding:14px;background:#ffe8e8;border:3px solid #e74c3c;box-shadow:0 0 0 4px #e74c3c22;animation:rp-pulse 1.6s ease-in-out 3}
+#repair h3{margin:0 0 8px;font-size:18px;color:#c0392b}
+#repair ol{margin:6px 0 10px;padding-left:22px;font-size:15px;line-height:1.6}
+#repair .k{display:inline-block;background:#2d3436;color:#fff;border-radius:8px;padding:1px 8px;font-weight:800;white-space:nowrap}
+#repair .x{background:none;color:#c0392b;font-weight:800;font-size:14px;padding:8px;margin-left:auto}
+@keyframes rp-pulse{50%{box-shadow:0 0 0 10px #e74c3c33}}
 #alert ol{margin:6px 0 10px 20px;padding:0;color:#4b4b4b;font-size:14px;line-height:1.6}
 .row{display:flex;gap:8px}
 .btn{flex:1;padding:13px 10px;border-radius:12px;font-weight:800;font-size:15px;background:#eef2f7;color:var(--ink)}
@@ -179,6 +186,20 @@ body.typing .tabs{display:none}
     <div class="row">
       <button class="btn blue" onclick="startScan()">📷 重新掃碼</button>
       <button class="btn" onclick="retryConnect()">🔄 再試一次</button>
+    </div>
+  </div>
+
+  <div id="repair" class="hidden">
+    <h3>📵 照片一直傳不到電腦？請重新配對</h3>
+    <div class="small">建議這樣做（大約 30 秒）：</div>
+    <ol>
+      <li>到<b>電腦</b>的「汪汪快拍」視窗，點最上方的 <span class="k">▶ 展開配對碼 / 重新掃碼</span></li>
+      <li>再點 <span class="k">🔄 更換配對碼</span>，電腦會出現新的 QR Code</li>
+      <li>回到手機按下面的「📷 重新掃碼」，對準電腦上的新 QR Code</li>
+    </ol>
+    <div class="row">
+      <button class="btn blue" onclick="hideRepair();startScan()">📷 重新掃碼</button>
+      <button class="x" onclick="hideRepair()">先不用</button>
     </div>
   </div>
 
@@ -321,7 +342,7 @@ body.typing .tabs{display:none}
 
 <script>
 'use strict';
-const APP_VER = '2.16.6';
+const APP_VER = '2.16.7';
 const ACTS = {
   paste:      { ic:'📋', name:'貼上原圖',   desc:'直接貼進電腦正在用的軟體' },
   straighten: { ic:'📄', name:'拉正後貼上', desc:'考卷、講義、課本拍歪了' },
@@ -774,7 +795,21 @@ function onReceipt(m){
 }
 
 /* ── 傳送紀錄 ── */
-function setJob(j, state, msg, pct){ j.state = state; j.msg = msg; if (pct !== undefined) j.pct = pct; renderJob(j); }
+function setJob(j, state, msg, pct){
+  const was = j.state;
+  j.state = state; j.msg = msg; if (pct !== undefined) j.pct = pct; renderJob(j);
+  // 照片連續 2 次傳不到電腦 → 跳出明顯的「重新配對」提示；成功一次就收起來
+  if (state === 'err' && was !== 'err') { failStreak++; if (failStreak >= 2) showRepair(); }
+  else if (state === 'ok' || state === 'got') { failStreak = 0; hideRepair(); }
+}
+let failStreak = 0;
+function showRepair(){
+  const r = $('repair'); if (!r) return;
+  const wasHidden = r.classList.contains('hidden');
+  r.classList.remove('hidden');
+  if (wasHidden) { vibrate([80, 60, 80]); try { r.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (e) {} }
+}
+function hideRepair(){ const r = $('repair'); if (r) r.classList.add('hidden'); }
 function renderJobs(){
   const ul = $('jobs'); ul.innerHTML = '';
   jobs.forEach(j => { const li = document.createElement('li'); li.className = 'job'; li.id = 'job-' + j.id; ul.appendChild(li); renderJob(j); });
