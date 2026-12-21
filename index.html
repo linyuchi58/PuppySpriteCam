@@ -342,7 +342,7 @@ body.typing .tabs{display:none}
 
 <script>
 'use strict';
-const APP_VER = '2.17.1';
+const APP_VER = '2.18.0';
 const ACTS = {
   paste:      { ic:'📋', name:'貼上原圖',   desc:'直接貼進電腦正在用的軟體' },
   straighten: { ic:'📄', name:'拉正後貼上', desc:'考卷、講義、課本拍歪了' },
@@ -365,6 +365,7 @@ const SS = {
 };
 try { localStorage.removeItem('puppy_rooms'); localStorage.removeItem('puppy_room'); } catch (e) {}
 let room = SS.get('puppy_room', '');
+let ckey = SS.get('puppy_key', '');      // v2.18.0：端對端加密金鑰（只從電腦的 QR Code 來；沒有＝舊版電腦，不加密）
 let rooms = room ? [{ code: room, name: '這台電腦', last: Date.now() }] : [];   // 最多一台：這次配對的電腦
 let act = LS.get('puppy_act', 'paste');
 let curTab = 'cam';
@@ -390,13 +391,67 @@ function ding(){ try{ audioCtx = audioCtx || new (window.AudioContext || window.
 function newId(){ return Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
 function cleanCode(raw){
   let s = String(raw || '').trim();
-  if (/^(VOICE|CAM):/i.test(s)) s = s.split(':')[1] || '';
+  if (/^(VOICE|CAM):/i.test(s)) s = s.slice(s.indexOf(':') + 1);
+  s = s.split('#')[0];                               // v2.18.0：# 後面是金鑰
   const m = s.match(/[?&#]room=([A-Za-z0-9]+)/); if (m) s = m[1];
   if (s.includes('puppysprite-pc-')) s = s.split('puppysprite-pc-')[1];
   return s.replace(/[^A-Za-z0-9]/g, '').toUpperCase().substring(0, 8);
 }
 function roomName(code){ const r = rooms.find(x => x.code === code); return r ? r.name : ('電腦 ' + code); }
-function saveRooms(){ SS.set('puppy_room', room); }
+function saveRooms(){ SS.set('puppy_room', room); SS.set('puppy_key', ckey); }
+
+/* ── v2.18.0：端對端加密（AES-256-CTR＋HMAC-SHA256；金鑰只在電腦的 QR Code 裡，ntfy.sh 只看得到亂碼） ── */
+function keyFrom(txt){ const m = String(txt || '').match(/[#&?]k=([A-Za-z0-9_-]{43})/); return m ? m[1] : ''; }
+const ENC = new TextEncoder(), DEC = new TextDecoder();
+const MAGIC = ENC.encode('PSE1');
+function catBytes(...a){ const n = a.reduce((s, x) => s + x.length, 0), o = new Uint8Array(n); let p = 0; a.forEach(x => { o.set(x, p); p += x.length; }); return o; }
+function b64uDec(s){ s = s.replace(/-/g, '+').replace(/_/g, '/'); while (s.length % 4) s += '='; const b = atob(s), o = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) o[i] = b.charCodeAt(i); return o; }
+function b64Enc(u8){ let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); }
+function b64Dec(s){ const b = atob(s), o = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) o[i] = b.charCodeAt(i); return o; }
+let cKeys = null;
+async function getKeys(){
+  if (!ckey || !(window.crypto && crypto.subtle)) return null;
+  if (cKeys && cKeys.k === ckey) return cKeys;
+  const raw = b64uDec(ckey);
+  const ek = await crypto.subtle.digest('SHA-256', catBytes(ENC.encode('PSenc'), raw));
+  const mk = await crypto.subtle.digest('SHA-256', catBytes(ENC.encode('PSmac'), raw));
+  cKeys = { k: ckey,
+    enc: await crypto.subtle.importKey('raw', ek, { name: 'AES-CTR' }, false, ['encrypt', 'decrypt']),
+    mac: await crypto.subtle.importKey('raw', mk, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']) };
+  return cKeys;
+}
+async function seal(u8){            // → iv(16)＋密文＋tag(32)
+  const K = await getKeys(); if (!K) throw new Error('nokey');
+  const iv = new Uint8Array(16); crypto.getRandomValues(iv.subarray(0, 8));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-CTR', counter: iv, length: 64 }, K.enc, u8));
+  const tag = new Uint8Array(await crypto.subtle.sign('HMAC', K.mac, catBytes(iv, ct)));
+  return catBytes(iv, ct, tag);
+}
+async function unseal(u8){
+  const K = await getKeys(); if (!K || u8.length < 48) return null;
+  const iv = u8.subarray(0, 16), ct = u8.subarray(16, u8.length - 32), tag = u8.subarray(u8.length - 32);
+  const want = new Uint8Array(await crypto.subtle.sign('HMAC', K.mac, catBytes(iv, ct)));
+  let d = 0; for (let i = 0; i < 32; i++) d |= want[i] ^ tag[i]; if (d) return null;
+  return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-CTR', counter: iv, length: 64 }, K.enc, ct));
+}
+async function sealText(str){ return ckey ? 'E1.' + b64Enc(await seal(ENC.encode(str))) : str; }
+async function sealBlob(blob){ if (!ckey) return blob; return new Blob([MAGIC, await seal(new Uint8Array(await blob.arrayBuffer()))], { type: 'application/octet-stream' }); }
+// 電腦傳來的設定／回報（ntfy）：有金鑰時只收加密的（沒加密的只認「請重新掃碼」）
+async function onPcRaw(raw, timeSec, code){
+  try {
+    let txt = String(raw || '');
+    if (txt.startsWith('E1.')) {
+      if (!ckey) return;
+      const u = await unseal(b64Dec(txt.slice(3))); if (!u) return;
+      txt = DEC.decode(u);
+    } else if (ckey) {
+      const m = JSON.parse(txt);
+      if (m && m.type === 'need_scan') onPcMsg(m, timeSec, code);
+      return;
+    }
+    onPcMsg(JSON.parse(txt), timeSec, code);
+  } catch (e) {}
+}
 
 /* ── 開始 ── */
 window.addEventListener('DOMContentLoaded', () => {
@@ -425,16 +480,17 @@ window.addEventListener('DOMContentLoaded', () => {
   if (!isStandalone()) { $('install-link').classList.remove('hidden'); $('install-sheet-btn').classList.remove('hidden'); }
 
   const p = new URLSearchParams(location.search);
-  const urlRoom = cleanCode(p.get('room') || location.hash.replace('#', ''));
+  const urlRoom = cleanCode(p.get('room') || location.hash.replace('#', '').replace(/(^|&)k=[^&]*/, ''));
+  const urlKey = keyFrom(location.hash);
   const urlTab = p.get('tab');
   if (p.get('maxW') && p.get('maxH')) { maxW = +p.get('maxW') || maxW; maxH = +p.get('maxH') || maxH; }
   // v2.17.0：掃電腦上的 QR Code 打開（瀏覽器）→ 用網址裡的配對碼；
   // 從主畫面圖示打開時網址裡是以前的配對碼，不用它，請重新掃碼。
   if (urlRoom && urlRoom.length >= 4 && !isStandalone()) {
-    room = urlRoom; addRoom(urlRoom); saveRooms();
+    room = urlRoom; ckey = urlKey; addRoom(urlRoom); saveRooms();
   }
   // 網址拿掉配對碼：之後「加到主畫面」或從瀏覽器紀錄打開，都不會帶著舊的配對碼
-  if (urlRoom) { try { history.replaceState(null, '', location.pathname); } catch (e) {} }
+  if (urlRoom || urlKey) { try { history.replaceState(null, '', location.pathname); } catch (e) {} }   // 金鑰不留在網址
   switchTab(urlTab === 'voice' ? 'voice' : (LS.get('puppy_tab', 'cam') === 'voice' && !urlTab ? 'voice' : 'cam'), false);
   if (room) connect(); else showPair();
   renderJobs();
@@ -493,6 +549,10 @@ function setPc(state, text, reason){
     $('alert-title').textContent = '⏳ 傳訊服務暫時太忙';
     $('alert-body').textContent = '同一個網路一下子傳太多訊息，被暫時限流了。不用重新配對，大約 1～2 分鐘後會自動恢復。';
     $('alert').querySelector('ol').style.display = 'none';
+  } else if (badReason === 'needscan') {
+    $('alert-title').textContent = '🔒 請掃電腦上的 QR Code';
+    $('alert-body').textContent = '電腦的汪汪小精靈會把照片和文字加密後才傳，金鑰只在 QR Code 裡，手打配對碼沒辦法加密。請按「重新掃碼」。';
+    $('alert').querySelector('ol').style.display = 'none';
   } else if (badReason === 'offline') {
     $('alert-title').textContent = '💤 電腦上的汪汪小精靈已關閉';
     $('alert-body').textContent = where + '請在電腦上打開汪汪小精靈的「手機快拍」，再按「重新掃碼」。';
@@ -526,7 +586,7 @@ function pcAlive(info){
   clearTimeout(helloTimer);
   const r = rooms.find(x => x.code === room); if (r) { r.last = Date.now(); saveRooms(); }
   if (pcState !== 'ok') {
-    setPc('ok', '已連上：' + roomName(room));
+    setPc('ok', (ckey ? '🔒 ' : '') + '已連上：' + roomName(room));
     maybeShowInstall();
   }
 }
@@ -534,9 +594,10 @@ let triedOthers = false;
 function sayHello(first){
   if (!room) return;
   helloId = newId();
-  const body = JSON.stringify({ type: 'hello', id: helloId, tab: curTab, v: APP_VER, first: !!first });
+  const plain = JSON.stringify({ type: 'hello', id: helloId, tab: curTab, v: APP_VER, first: !!first });
   lastHelloAt = Date.now();
-  fetch(NTFY + 'puppysprite_direct_' + room, { method: 'POST', body }).then(r => {
+  const room0 = room;
+  sealText(plain).then(body => fetch(NTFY + 'puppysprite_direct_' + room0, { method: 'POST', body })).then(r => {
     if (r.status === 429) { clearTimeout(helloTimer); setPc('bad', '傳訊服務忙碌中', 'ratelimit'); helloTimer = setTimeout(sayHello, 70000); }
   }).catch(() => {});
   try { if (conn && conn.open) conn.send({ type: 'hello', id: helloId }); } catch (e) {}
@@ -545,7 +606,7 @@ function sayHello(first){
   setTimeout(() => {   // 4 秒還沒聽到回覆：補查一次最近的訊息（只查一次）
     if (helloId !== myHello || Date.now() - lastPcSeen < 6000 || code0 !== room) return;
     fetch(NTFY + 'puppysprite_cfg_' + code0 + '/json?poll=1&since=20s').then(r => r.status === 429 ? '' : r.text()).then(t => (t || '').split('\n').forEach(l => {
-      try { const o = JSON.parse(l); if (o.event === 'message' && o.message) onPcMsg(JSON.parse(o.message), o.time, code0); } catch (e) {}
+      try { const o = JSON.parse(l); if (o.event === 'message' && o.message) onPcRaw(o.message, o.time, code0); } catch (e) {}
     })).catch(() => {});
   }, 4000);
   helloTimer = setTimeout(() => {
@@ -593,7 +654,7 @@ function startCfg(){
   const code = room;
   try {
     sse = new EventSource(NTFY + 'puppysprite_cfg_' + code + '/sse');
-    sse.onmessage = ev => { try { const o = JSON.parse(ev.data); if (o.event === 'message' && o.message) onPcMsg(JSON.parse(o.message), o.time, code); } catch (e) {} };
+    sse.onmessage = ev => { try { const o = JSON.parse(ev.data); if (o.event === 'message' && o.message) onPcRaw(o.message, o.time, code); } catch (e) {} };
   } catch (e) {}
   // 備援：只有長連線（SSE）斷掉時才偶爾查一次（v2.16.5：原本每 5 秒查，太多會被 ntfy.sh 限流）
   pollTimer = setInterval(() => {
@@ -604,7 +665,7 @@ function startCfg(){
       if (!sse || sse.readyState === 2) startCfg();
       return r.text();
     }).then(t => (t || '').split('\n').forEach(l => {
-      try { const o = JSON.parse(l); if (o.event === 'message' && o.message) onPcMsg(JSON.parse(o.message), o.time, code); } catch (e) {}
+      try { const o = JSON.parse(l); if (o.event === 'message' && o.message) onPcRaw(o.message, o.time, code); } catch (e) {}
     })).catch(() => {});
   }, 30000);
 }
@@ -615,7 +676,7 @@ function catchUp(){
   lastCatch = Date.now();
   const code = room;
   fetch(NTFY + 'puppysprite_cfg_' + code + '/json?poll=1&since=60s').then(r => r.status === 429 ? '' : r.text()).then(t => (t || '').split('\n').forEach(l => {
-    try { const o = JSON.parse(l); if (o.event === 'message' && o.message) onPcMsg(JSON.parse(o.message), o.time, code); } catch (e) {}
+    try { const o = JSON.parse(l); if (o.event === 'message' && o.message) onPcRaw(o.message, o.time, code); } catch (e) {}
   })).catch(() => {});
   if (!sse || sse.readyState === 2) startCfg();
 }
@@ -625,6 +686,11 @@ function onPcMsg(m, timeSec, code){
   if (!m || typeof m !== 'object' || code !== room) return;
   if (!m.ts && timeSec) m.ts = timeSec * 1000;
   if (m.type === 'receipt') { pcAlive(); onReceipt(m); return; }
+  if (m.type === 'need_scan') {      // v2.18.0：電腦有加密保護，手打配對碼或金鑰不對 → 請掃 QR Code
+    if (m.ts && m.ts < Date.now() - 60000) return;
+    setPc('bad', '請重新掃碼', 'needscan');
+    return;
+  }
   if (m.type === 'pc_offline') {
     if (m.ts && m.ts < Date.now() - 600000) return;
     lastPcSeen = 0; conn = null;
@@ -755,7 +821,8 @@ async function sendByPeer(j){
     return ok;
   } catch (e) { return false; }
 }
-function sendByNtfy(j){
+async function sendByNtfy(j){
+  const body = await sealBlob(j.blob);      // v2.18.0：照片先加密（有金鑰時）
   return new Promise((res, rej) => {
     const x = new XMLHttpRequest();
     x.open('PUT', NTFY + 'puppysprite_direct_' + j.sentRoom);
@@ -767,7 +834,7 @@ function sendByNtfy(j){
     x.ontimeout = () => rej(new Error('網路太慢'));
     x.timeout = 90000;
     setJob(j, 'send', '上傳中…', 3);
-    x.send(j.blob);
+    x.send(body);
   });
 }
 function afterSent(j){
@@ -879,13 +946,13 @@ function openPcSheet(){
 function useTypedCode(){
   const c = cleanCode($('code-input').value);
   if (c.length < 4) { toast('配對碼是電腦上顯示的 6 個英數字'); return; }
-  pairWith(c);
+  pairWith(c, '');
 }
-function pairWith(code){
-  addRoom(code); room = code; saveRooms();
+function pairWith(code, key){
+  addRoom(code); room = code; ckey = key || ''; cKeys = null; saveRooms();
   try { history.replaceState(null, '', location.pathname); } catch (e) {}
   ding(); vibrate(60);
-  toast('✓ 配對成功（配對碼 ' + code + '）');
+  toast((ckey ? '🔒 ' : '') + '✓ 配對成功（配對碼 ' + code + '）' + (ckey ? '・加密傳送' : ''));
   triedOthers = true;
   lastPcSeen = 0;
   connect();
@@ -930,7 +997,7 @@ function handleQrText(txt){
   if (!c || c.length < 4) { $('scan-tip').textContent = '這個 QR Code 不是汪汪小精靈的配對碼，請對準電腦上的 QR Code'; return false; }
   if (/tab=voice|^VOICE:/i.test(txt)) switchTab('voice', true);
   stopScan();
-  pairWith(c);
+  pairWith(c, keyFrom(txt));
   return true;
 }
 function stopScan(){
@@ -1104,7 +1171,9 @@ function setVMode(m){
 function vStatus(text, cls){ const el = $('voice-status'); el.textContent = text; el.className = cls || ''; }
 function postToPc(payload){
   try { if (conn && conn.open) conn.send(payload); } catch (e) {}
-  return fetch(NTFY + 'puppysprite_direct_' + room, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })
+  const room0 = room;
+  return sealText(JSON.stringify(payload))
+    .then(body => fetch(NTFY + 'puppysprite_direct_' + room0, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body }))
     .then(r => { if (!r.ok) throw new Error(r.status); });
 }
 async function sendVoice(text, mode){
