@@ -180,7 +180,7 @@ body.typing .tabs{display:none}
     <div id="alert-body" class="small"></div>
     <ol>
       <li>電腦上的「汪汪小精靈」有開著嗎？</li>
-      <li>如果電腦換過配對碼，請按「重新掃碼」對準電腦上的 QR Code。</li>
+      <li>電腦每次打開「手機快拍」或「語音輸入」都會換新的配對碼：請按「重新掃碼」對準電腦上的 QR Code。</li>
       <li>手機有網路嗎？（學校 Wi-Fi 擋住時，可改用行動網路）</li>
     </ol>
     <div class="row">
@@ -272,8 +272,8 @@ body.typing .tabs{display:none}
   </section>
 
   <div id="pair" class="card hidden">
-    <h2>👋 第一次使用：先跟電腦配對</h2>
-    <p>在電腦的汪汪小精靈打開「📱 手機快拍」，用下面的按鈕掃電腦上的 QR Code（黃色框那個或網址那個都可以）。</p>
+    <h2>👋 先跟電腦配對</h2>
+    <p>在電腦的汪汪小精靈打開「📱 手機快拍」或「🎙 語音輸入」，用下面的按鈕掃電腦上的 QR Code（兩個 QR Code 哪個都可以）。每次電腦重新打開都要再掃一次。</p>
     <button class="btn blue big" style="width:100%" onclick="startScan()">📷 掃電腦上的 QR Code</button>
     <div class="code-row">
       <input id="code-input" maxlength="8" placeholder="或輸入配對碼" autocomplete="off" autocapitalize="characters">
@@ -282,7 +282,7 @@ body.typing .tabs{display:none}
   </div>
 
   <div id="install" class="hidden">
-    <b>📌 加到手機主畫面，以後一點就能拍</b>
+    <b>📌 加到手機主畫面，以後一點就能打開</b>
     <p id="install-text"></p>
     <div class="row">
       <button class="btn blue hidden" id="install-btn" onclick="doInstall()">加到主畫面</button>
@@ -317,12 +317,12 @@ body.typing .tabs{display:none}
 <div class="sheet-bg hidden" id="pc-sheet" onclick="if(event.target===this)closeSheet('pc-sheet')">
   <div class="sheet">
     <div class="grab"></div>
-    <h3>🖥️ 要傳到哪台電腦？</h3>
+    <h3>🖥️ 目前配對的電腦</h3>
     <ul class="pcs" id="pcs"></ul>
     <div class="row">
-      <button class="btn blue" onclick="closeSheet('pc-sheet');startScan()">📷 掃碼加入／重新配對</button>
+      <button class="btn blue" onclick="closeSheet('pc-sheet');startScan()">📷 重新掃碼配對</button>
     </div>
-    <p class="small" style="margin-top:12px">每台電腦有自己的配對碼（家裡、學校各掃一次就好）。連不上時，手機會自動試試其他配對過的電腦。</p>
+    <p class="small" style="margin-top:12px">為了不連錯，手機不會記住配對過的電腦：電腦每次打開「手機快拍」或「語音輸入」都會換新的配對碼，請重新掃一次。快拍和語音輸入共用同一次配對，切換分頁不用再掃。</p>
     <button class="btn hidden" id="install-sheet-btn" style="width:100%;margin-top:4px" onclick="showInstallNow()">📌 加到手機主畫面</button>
     <p class="small" id="ver-line"></p>
   </div>
@@ -342,7 +342,7 @@ body.typing .tabs{display:none}
 
 <script>
 'use strict';
-const APP_VER = '2.16.7';
+const APP_VER = '2.17.0';
 const ACTS = {
   paste:      { ic:'📋', name:'貼上原圖',   desc:'直接貼進電腦正在用的軟體' },
   straighten: { ic:'📄', name:'拉正後貼上', desc:'考卷、講義、課本拍歪了' },
@@ -357,8 +357,15 @@ const LS = {
 const isStandalone = () => (window.matchMedia && matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true;
 const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
-let rooms = LS.get('puppy_rooms', []);          // [{code, name, last}]
-let room = LS.get('puppy_room', '');
+// v2.17.0：手機不記住配對過的電腦（老師要求，避免連到舊配對碼、顯示已連線卻傳不過去）。
+// 配對碼只放在這個分頁的 sessionStorage：重新整理還在，關掉網頁或從主畫面重開就要重新掃碼。
+const SS = {
+  get(k, d){ try{ const v = sessionStorage.getItem(k); return v === null ? d : JSON.parse(v); }catch(e){ return d; } },
+  set(k, v){ try{ sessionStorage.setItem(k, JSON.stringify(v)); }catch(e){} },
+};
+try { localStorage.removeItem('puppy_rooms'); localStorage.removeItem('puppy_room'); } catch (e) {}
+let room = SS.get('puppy_room', '');
+let rooms = room ? [{ code: room, name: '這台電腦', last: Date.now() }] : [];   // 最多一台：這次配對的電腦
 let act = LS.get('puppy_act', 'paste');
 let curTab = 'cam';
 let maxW = 1050, maxH = 1400, quality = 0.82;
@@ -389,7 +396,7 @@ function cleanCode(raw){
   return s.replace(/[^A-Za-z0-9]/g, '').toUpperCase().substring(0, 8);
 }
 function roomName(code){ const r = rooms.find(x => x.code === code); return r ? r.name : ('電腦 ' + code); }
-function saveRooms(){ LS.set('puppy_rooms', rooms); LS.set('puppy_room', room); }
+function saveRooms(){ SS.set('puppy_room', room); }
 
 /* ── 開始 ── */
 window.addEventListener('DOMContentLoaded', () => {
@@ -421,14 +428,13 @@ window.addEventListener('DOMContentLoaded', () => {
   const urlRoom = cleanCode(p.get('room') || location.hash.replace('#', ''));
   const urlTab = p.get('tab');
   if (p.get('maxW') && p.get('maxH')) { maxW = +p.get('maxW') || maxW; maxH = +p.get('maxH') || maxH; }
-  if (urlRoom && urlRoom.length >= 4) {
-    addRoom(urlRoom);
-    // 從主畫面圖示打開時（網址裡固定是第一次的配對碼），尊重使用者後來選的電腦
-    if (!isStandalone() || !room || !rooms.some(r => r.code === room)) room = urlRoom;
-    saveRooms();
-    // 網址只留配對碼：之後「加到主畫面」的網址乾淨又固定
-    try { history.replaceState(null, '', location.pathname + '?room=' + urlRoom); } catch (e) {}
+  // v2.17.0：掃電腦上的 QR Code 打開（瀏覽器）→ 用網址裡的配對碼；
+  // 從主畫面圖示打開時網址裡是以前的配對碼，不用它，請重新掃碼。
+  if (urlRoom && urlRoom.length >= 4 && !isStandalone()) {
+    room = urlRoom; addRoom(urlRoom); saveRooms();
   }
+  // 網址拿掉配對碼：之後「加到主畫面」或從瀏覽器紀錄打開，都不會帶著舊的配對碼
+  if (urlRoom) { try { history.replaceState(null, '', location.pathname); } catch (e) {} }
   switchTab(urlTab === 'voice' ? 'voice' : (LS.get('puppy_tab', 'cam') === 'voice' && !urlTab ? 'voice' : 'cam'), false);
   if (room) connect(); else showPair();
   renderJobs();
@@ -448,9 +454,7 @@ window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); instal
 window.addEventListener('appinstalled', () => { $('install').classList.add('hidden'); toast('✓ 已加到主畫面'); });
 
 function addRoom(code){
-  if (!rooms.some(r => r.code === code)) {
-    rooms.push({ code, name: rooms.length ? ('電腦 ' + (rooms.length + 1)) : '我的電腦', last: Date.now() });
-  }
+  rooms = [{ code, name: '這台電腦', last: Date.now() }];      // v2.17.0：只留這次配對的電腦
 }
 
 /* ── 分頁 ── */
@@ -491,7 +495,7 @@ function setPc(state, text, reason){
     $('alert').querySelector('ol').style.display = 'none';
   } else if (badReason === 'offline') {
     $('alert-title').textContent = '💤 電腦上的汪汪小精靈已關閉';
-    $('alert-body').textContent = where + '請在電腦上打開汪汪小精靈，手機就會自動連回來。';
+    $('alert-body').textContent = where + '請在電腦上打開汪汪小精靈的「手機快拍」，再按「重新掃碼」。';
     $('alert').querySelector('ol').style.display = 'none';
   } else {
     $('alert-title').textContent = '⚠️ 連不到電腦';
@@ -856,7 +860,7 @@ function openPcSheet(){
   const ul = $('pcs'); ul.innerHTML = '';
   rooms.forEach(r => {
     const li = document.createElement('li'); li.className = r.code === room ? 'on' : '';
-    li.innerHTML = '<span class="nm"></span><span class="cd"></span><button data-k="ren">改名</button><button data-k="del">移除</button>';
+    li.innerHTML = '<span class="nm"></span><span class="cd"></span>';
     li.querySelector('.nm').textContent = (r.code === room ? '✅ ' : '') + r.name;
     li.querySelector('.cd').textContent = r.code;
     li.onclick = e => {
@@ -878,17 +882,13 @@ function useTypedCode(){
   pairWith(c);
 }
 function pairWith(code){
-  const isNew = !rooms.some(r => r.code === code);
   addRoom(code); room = code; saveRooms();
-  try { history.replaceState(null, '', location.pathname + '?room=' + code); } catch (e) {}
+  try { history.replaceState(null, '', location.pathname); } catch (e) {}
   ding(); vibrate(60);
-  toast(isNew ? '✓ 配對成功：' + roomName(code) : '✓ 已連到：' + roomName(code));
+  toast('✓ 配對成功（配對碼 ' + code + '）');
   triedOthers = true;
+  lastPcSeen = 0;
   connect();
-  if (isNew && rooms.length > 1) setTimeout(() => {
-    const n = prompt('這是第 ' + rooms.length + ' 台電腦，幫它取個名字吧（例如：學校、家裡）', roomName(code));
-    if (n && n.trim()) { const r = rooms.find(x => x.code === code); r.name = n.trim().slice(0, 12); saveRooms(); setPc(pcState, pcState === 'ok' ? '已連上：' + r.name : '連線中…' + r.name); }
-  }, 600);
 }
 let scanStream = null, scanRaf = 0, detector = null;
 async function startScan(){
@@ -960,8 +960,8 @@ function maybeShowInstall(force){
   if (isStandalone()) return;
   if (!force && LS.get('puppy_install_hide', 0) > Date.now()) return;
   $('install-text').innerHTML = isIOS
-    ? '按 Safari 下方的「分享」<b>⎙</b>，往下找「<b>加入主畫面</b>」。以後點桌面的狗狗相機圖示，直接就能拍，不用再掃 QR Code。'
-    : (installEvt ? '按下面的按鈕，手機桌面會多一個狗狗相機圖示，以後一點就能拍，不用再掃 QR Code。'
+    ? '按 Safari 下方的「分享」<b>⎙</b>，往下找「<b>加入主畫面</b>」。以後點桌面的狗狗相機圖示就能打開，再掃電腦上的 QR Code 配對。'
+    : (installEvt ? '按下面的按鈕，手機桌面會多一個狗狗相機圖示，以後一點就能打開，再掃碼配對。'
                   : '按瀏覽器右上角「⋮」→「<b>加到主畫面</b>」（或「安裝應用程式」）。以後點桌面的狗狗相機圖示就能拍。');
   $('install-btn').classList.toggle('hidden', !installEvt);
   $('install').classList.remove('hidden');
