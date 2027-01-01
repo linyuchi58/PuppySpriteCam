@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="zh-Hant"><head><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>汪汪手機傳檔</title><meta name="theme-color" content="#0E7C6E"><meta name="referrer" content="no-referrer">
+<style>
+:root{--pri:#0E7C6E;--ink:#1E293B;--sub:#5B6B7F;--line:#E2E8F0;--bg:#F5F8FB}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 -apple-system,"PingFang TC","Noto Sans TC","Microsoft JhengHei",sans-serif;padding:0 14px calc(28px + env(safe-area-inset-bottom,0px))}
+h1{font-size:20px;margin:0;padding:calc(14px + env(safe-area-inset-top,0px)) 0 10px}
+.card{background:#fff;border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:12px}
+.hide{display:none!important}
+#st{display:flex;gap:10px;align-items:flex-start}
+#dot{width:12px;height:12px;border-radius:50%;background:#F3C27A;flex:none;margin-top:6px}
+#dot.ok{background:#16A34A}#dot.bad{background:#B42318}
+#st b{display:block}#st small{color:var(--sub);font-size:14px}
+button,.pick{font:inherit;font-weight:700;border-radius:12px;border:1px solid #D5DEE8;background:#EEF3F8;color:var(--ink);padding:12px 14px;min-height:46px}
+.pick{display:block;text-align:center;background:var(--pri);border-color:var(--pri);color:#fff;font-size:19px;padding:20px 12px;position:relative;overflow:hidden}
+.pick input{position:absolute;inset:0;opacity:0;width:100%;height:100%;font-size:0}
+.pick:focus-within{outline:3px solid #7cc5bb}
+#lan{background:#FEF3C7;border-color:#F3C27A;color:#6b4600;font-size:15px}
+#lan a{display:block;text-align:center;margin-top:10px;background:#8A5A00;color:#fff;font-weight:700;padding:12px;border-radius:12px;text-decoration:none}
+.f{padding:10px 0;border-top:1px solid var(--line)}.f:first-child{border:0}
+.f .n{font-weight:700;word-break:break-all}.f .s{display:flex;justify-content:space-between;gap:8px;font-size:14px;color:var(--sub)}
+.bar{height:8px;background:var(--line);border-radius:4px;overflow:hidden;margin:6px 0}.bar i{display:block;height:100%;width:0;background:var(--pri)}
+.f.ok .s{color:#0B6B5F}.f.bad .s{color:#B42318}
+#sum{font-weight:700;margin-bottom:6px}
+.row{display:flex;gap:8px;margin-top:10px}.row button{flex:1}
+.tip{font-size:14px;color:var(--sub);margin:10px 0 0}body>.tip{margin-bottom:12px}
+</style></head><body>
+<h1>📁 汪汪手機傳檔</h1>
+<div class="card" id="st" role="status"><i id="dot"></i><div><b id="t1">正在連電腦…</b><small id="t2"></small></div></div>
+<div class="card hide" id="lan"><span id="lant">手機和電腦連同一個 Wi‑Fi 嗎？改用直傳會快很多。</span><a id="lana" href="#">⚡ 改用同網路高速直傳</a><div class="tip" style="color:inherit">打不開就按「上一頁」回來，用原本的方式也能傳。</div></div>
+<label class="pick">＋ 選擇檔案<input type="file" id="in" multiple></label>
+<p class="tip">照片、影片、文件都可以，可以一次選很多個。傳送時請不要關掉這一頁。</p>
+<div class="card hide" id="box"><div id="sum"></div><div id="list"></div><div class="row"><button id="retry" class="hide">重試沒傳成功的</button><button id="stop" class="hide">全部取消</button></div></div>
+<script>
+var LAN=0;/*MODE*/
+(function(){
+'use strict';
+var $=function(i){return document.getElementById(i)},P=new URLSearchParams(location.hash.slice(1)),
+ ROOM=(P.get('r')||'').replace(/[^A-Z0-9]/g,''),KEY=P.get('k')||'',ADDR=(P.get('l')||'').split(',').filter(function(a){return /^\d+\.\d+\.\d+\.\d+:\d+$/.test(a)}),
+ NTFY=window.NTFY_URL||'https://ntfy.sh/',ENC=new TextEncoder(),DEC=new TextDecoder(),MB=1048576;
+/* ── 加密：AES-256-CTR＋HMAC-SHA256（跟手機快拍同一套）。http 網頁沒有 WebCrypto，改用下面自己算的版本 ── */
+function cat(){var n=0,i,o=0;for(i=0;i<arguments.length;i++)n+=arguments[i].length;var r=new Uint8Array(n);for(i=0;i<arguments.length;i++){r.set(arguments[i],o);o+=arguments[i].length}return r}
+function unb64(s){s=atob(s.replace(/-/g,'+').replace(/_/g,'/'));var r=new Uint8Array(s.length);for(var i=0;i<r.length;i++)r[i]=s.charCodeAt(i);return r}
+function b64(u){var s='';for(var i=0;i<u.length;i+=8192)s+=String.fromCharCode.apply(null,u.subarray(i,i+8192));return btoa(s)}
+var K256=new Uint32Array(64);(function(){var n=2,c=0;while(c<64){var p=1;for(var i=2;i*i<=n;i++)if(n%i==0){p=0;break}if(p){var q=Math.cbrt(n);K256[c++]=Math.floor((q-Math.floor(q))*4294967296)}n++}})();
+var W=new Uint32Array(64),H0=[0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];
+function shaBlock(h,m,o){var i,a=h[0]|0,b=h[1]|0,c=h[2]|0,d=h[3]|0,e=h[4]|0,f=h[5]|0,g=h[6]|0,k=h[7]|0;
+ for(i=0;i<16;i++,o+=4)W[i]=m[o]<<24|m[o+1]<<16|m[o+2]<<8|m[o+3];
+ for(;i<64;i++){var x=W[i-15],y=W[i-2];W[i]=(W[i-16]+W[i-7]+((x>>>7|x<<25)^(x>>>18|x<<14)^x>>>3)+((y>>>17|y<<15)^(y>>>19|y<<13)^y>>>10))|0}
+ for(i=0;i<64;i++){var t=(k+((e>>>6|e<<26)^(e>>>11|e<<21)^(e>>>25|e<<7))+(e&f^~e&g)+K256[i]+W[i])|0,u=(((a>>>2|a<<30)^(a>>>13|a<<19)^(a>>>22|a<<10))+(a&b^a&c^b&c))|0;k=g;g=f;f=e;e=d+t|0;d=c;c=b;b=a;a=t+u|0}
+ h[0]+=a;h[1]+=b;h[2]+=c;h[3]+=d;h[4]+=e;h[5]+=f;h[6]+=g;h[7]+=k}
+function sha(pre,m){var h=new Uint32Array(H0),n=pre.length+m.length,o=0;if(pre.length)shaBlock(h,pre,0);
+ for(;o+64<=m.length;o+=64)shaBlock(h,m,o);
+ var r=m.length-o,t=new Uint8Array(r<56?64:128);t.set(m.subarray(o));t[r]=128;var d=new DataView(t.buffer);d.setUint32(t.length-8,Math.floor(n/536870912));d.setUint32(t.length-4,n*8>>>0);
+ for(o=0;o<t.length;o+=64)shaBlock(h,t,o);var out=new Uint8Array(32);d=new DataView(out.buffer);for(o=0;o<8;o++)d.setUint32(o*4,h[o]);return out}
+var NO=new Uint8Array(0);
+function hmac(k,m){var a=new Uint8Array(64),b=new Uint8Array(64);for(var i=0;i<64;i++){var v=k[i]||0;a[i]=v^54;b[i]=v^92}return sha(b,sha(a,m))}
+var SB=new Uint8Array(256),T=[0,1,2,3].map(function(){return new Uint32Array(256)});
+(function(){var p=1,q=1,x,i;do{p=p^(p<<1&255)^(p&128?27:0);q^=q<<1;q^=q<<2;q^=q<<4;q&=255;if(q&128)q^=9;x=q^(q<<1|q>>7)^(q<<2|q>>6)^(q<<3|q>>5)^(q<<4|q>>4);SB[p]=x^99}while(p!=1);SB[0]=99;
+ for(i=0;i<256;i++){var s=SB[i],s2=(s<<1^(s&128?27:0))&255,v=(s2<<24|s<<16|s<<8|(s2^s))>>>0;for(var j=0;j<4;j++){T[j][i]=v;v=(v>>>8|v<<24)>>>0}}})();
+function expand(k){var w=new Uint32Array(60),r=1,i,t;for(i=0;i<8;i++)w[i]=k[4*i]<<24|k[4*i+1]<<16|k[4*i+2]<<8|k[4*i+3];
+ for(;i<60;i++){t=w[i-1];if(i%8==0){t=t<<8|t>>>24;t=SB[t>>>24]<<24|SB[t>>>16&255]<<16|SB[t>>>8&255]<<8|SB[t&255];t^=r<<24;r=(r<<1^(r&128?27:0))&255}else if(i%8==4)t=SB[t>>>24]<<24|SB[t>>>16&255]<<16|SB[t>>>8&255]<<8|SB[t&255];w[i]=w[i-8]^t}return w}
+function ctr(w,iv,d){var out=new Uint8Array(d.length),dv=new DataView(iv.buffer,iv.byteOffset,16),a=dv.getUint32(0)^w[0],b=dv.getUint32(4)^w[1],hi=dv.getUint32(8),n=dv.getUint32(12),A=T[0],B=T[1],C=T[2],D=T[3],ks=new Uint32Array(4);
+ for(var o=0;o<d.length;o+=16,n=n+1>>>0){var s0=a,s1=b,s2=hi^w[2],s3=n^w[3],k=4,t0,t1,t2,t3;
+  for(var r=0;r<13;r++,k+=4){t0=A[s0>>>24]^B[s1>>>16&255]^C[s2>>>8&255]^D[s3&255]^w[k];t1=A[s1>>>24]^B[s2>>>16&255]^C[s3>>>8&255]^D[s0&255]^w[k+1];t2=A[s2>>>24]^B[s3>>>16&255]^C[s0>>>8&255]^D[s1&255]^w[k+2];t3=A[s3>>>24]^B[s0>>>16&255]^C[s1>>>8&255]^D[s2&255]^w[k+3];s0=t0;s1=t1;s2=t2;s3=t3}
+  ks[0]=(SB[s0>>>24]<<24|SB[s1>>>16&255]<<16|SB[s2>>>8&255]<<8|SB[s3&255])^w[56];ks[1]=(SB[s1>>>24]<<24|SB[s2>>>16&255]<<16|SB[s3>>>8&255]<<8|SB[s0&255])^w[57];ks[2]=(SB[s2>>>24]<<24|SB[s3>>>16&255]<<16|SB[s0>>>8&255]<<8|SB[s1&255])^w[58];ks[3]=(SB[s3>>>24]<<24|SB[s0>>>16&255]<<16|SB[s1>>>8&255]<<8|SB[s2&255])^w[59];
+  var e=Math.min(16,d.length-o);for(var i=0;i<e;i++)out[o+i]=d[o+i]^(ks[i>>2]>>>(24-8*(i&3)))}
+ return out}
+var KK=null;
+async function keys(){if(KK)return KK;var raw=unb64(KEY),e=sha(NO,cat(ENC.encode('PSenc'),raw)),m=sha(NO,cat(ENC.encode('PSmac'),raw));
+ if(window.crypto&&crypto.subtle)KK={s:1,e:await crypto.subtle.importKey('raw',e,{name:'AES-CTR'},false,['encrypt','decrypt']),m:await crypto.subtle.importKey('raw',m,{name:'HMAC',hash:'SHA-256'},false,['sign'])};
+ else KK={s:0,e:expand(e),m:m};return KK}
+async function mac(k,d){return k.s?new Uint8Array(await crypto.subtle.sign('HMAC',k.m,d)):hmac(k.m,d)}
+async function seal(d){var k=await keys(),iv=new Uint8Array(16);crypto.getRandomValues(iv.subarray(0,8));
+ var c=k.s?new Uint8Array(await crypto.subtle.encrypt({name:'AES-CTR',counter:iv,length:64},k.e,d)):ctr(k.e,iv,d),x=cat(iv,c);return cat(x,await mac(k,x))}
+async function open_(b){var k=await keys();if(b.length<48)throw Error('bad');var x=b.subarray(0,b.length-32),t=b.subarray(b.length-32),w=await mac(k,x),z=0;for(var i=0;i<32;i++)z|=w[i]^t[i];if(z)throw Error('bad');
+ var iv=x.slice(0,16),c=x.subarray(16);return k.s?new Uint8Array(await crypto.subtle.decrypt({name:'AES-CTR',counter:iv,length:64},k.e,c)):ctr(k.e,iv,c)}
+function hex(n){var u=crypto.getRandomValues(new Uint8Array(n)),s='';u.forEach(function(x){s+=(x<16?'0':'')+x.toString(16)});return s}
+function wait(ms){return new Promise(function(r){setTimeout(r,ms)})}
+function limit(p,ms){return new Promise(function(a,b){var t=setTimeout(function(){b(Error('timeout'))},ms);p.then(function(v){clearTimeout(t);a(v)},function(e){clearTimeout(t);b(e)})})}
+/* ── 三條路：lan（電腦上的網頁）、rtc（WebRTC）、ntfy（雲端通道） ── */
+var ME=hex(4),rtc=null,rtcKind='',hadRtc=false,ntfyOk=false,es=null,pend={},bye=false,pc='',peer=null,t0=Date.now(),cloud=0,CLOUD_MAX=60*MB;
+var CH={lan:1*MB,rtc:512*1024,ntfy:8*MB},PAR={lan:3,rtc:4,ntfy:1};
+function route(){if(LAN)return lanOk?'lan':'';if(rtc)return 'rtc';return ntfyOk&&Date.now()-t0>(window.RTC_WAIT||12000)?'ntfy':''}
+var lanOk=false;
+var LABEL={'rtc-lan':'⚡ 同一個網路，高速直傳','rtc-p2p':'🔗 不同網路，直接連線','rtc-relay':'🌐 經第三方轉送（已加密）',ntfy:'☁ 經雲端通道轉送（已加密）',lan:'⚡ 同一個網路，高速直傳'};
+function kind(r){return r=='rtc'?'rtc-'+(rtcKind||'p2p'):r}
+async function call(r,h,data,prog){h.id=hex(6);h.me=ME;h.via=kind(r);var j=ENC.encode(JSON.stringify(h)),n=new Uint8Array(4);new DataView(n.buffer).setUint32(0,j.length);
+ var body=await seal(cat(n,j,data||NO)),res;
+ if(r=='lan'){var q=await limit(fetch('/f',{method:'POST',body:body}),60000);if(!q.ok)throw Error('http '+q.status);res=await open_(new Uint8Array(await q.arrayBuffer()))}
+ else if(r=='rtc')res=await open_(await limit(rtcSend(body),45000));
+ else res=await limit(ntfySend(h.id,body,!data,prog),120000);
+ var o=JSON.parse(DEC.decode(res));if(o.id!==h.id)throw Error('bad id');return o}
+var rid=0,wq=Promise.resolve();
+var beat=0,lastBuf=0;
+function rtcSend(body){var c=rtc,d=c.dataChannel,id=++rid;if(!rtcWait())beat=Date.now();return new Promise(function(a,b){pend['r'+id]={a:a,b:b};
+ wq=wq.then(async function(){for(var o=0;o<body.length;o+=60000){while(d.bufferedAmount>2*MB){if(d.readyState!='open')throw Error('closed');await wait(4)}
+  var s=body.subarray(o,o+60000),m=new Uint8Array(12+s.length),v=new DataView(m.buffer);v.setUint32(0,id);v.setUint32(4,body.length);v.setUint32(8,o);m.set(s,12);d.send(m)}}).catch(function(e){delete pend['r'+id];b(e)})})}
+var inb={};
+function rtcWait(){for(var k in pend)if(k[0]=='r')return true;return false}
+/* 看門狗：有東西在等回覆，卻收不到也送不出去 → 當作斷線，換路接著傳 */
+setInterval(function(){if(!rtc)return;var b=rtc.dataChannel?rtc.dataChannel.bufferedAmount:0;if(b!=lastBuf){lastBuf=b;beat=Date.now()}
+ if(rtcWait()&&Date.now()-beat>(rtcKind=='lan'?10000:30000)){var c=rtc;rtcGone();try{c.close()}catch(e){}}},1000);
+function rtcData(x){beat=Date.now();var u=new Uint8Array(x),v=new DataView(u.buffer,u.byteOffset),id=v.getUint32(0),n=v.getUint32(4),o=v.getUint32(8);if(n>4*MB)return;var q=inb[id]||(inb[id]={b:new Uint8Array(n),g:0});q.b.set(u.subarray(12),o);q.g+=u.length-12;
+ if(q.g>=n){delete inb[id];var p=pend['r'+id];delete pend['r'+id];if(p)n?p.a(q.b):p.b(Error('pc'))}}
+function rtcGone(){if(!rtc)return;rtc=null;rtcKind='';inb={};wq=Promise.resolve();for(var k in pend)if(k[0]=='r'){pend[k].b(Error('closed'));delete pend[k]}t0=Date.now();show();setTimeout(dial,1500)}
+var dialing=0;
+function dial(){if(LAN||rtc||bye||!peer||peer.destroyed)return;if(!peer.open){try{if(peer.disconnected)peer.reconnect()}catch(e){}return}if(Date.now()-dialing<15000)return;dialing=Date.now();
+ var c=peer.connect('puppysprite-file-'+ROOM,{serialization:'raw',reliable:true});
+ c.on('open',async function(){dialing=0;rtcKind='';await sniff(c);rtc=c;hadRtc=true;try{await hello('rtc')}catch(e){}show();pump()});
+ c.on('data',rtcData);c.on('close',function(){if(rtc===c)rtcGone()});c.on('error',function(){if(rtc===c)rtcGone()});
+ if(c.peerConnection)c.peerConnection.addEventListener('iceconnectionstatechange',function(){var s=c.peerConnection&&c.peerConnection.iceConnectionState;if(rtc===c&&(s=='failed'||s=='closed'))rtcGone()})}
+/* 看實際走哪條路：relay＝經第三方；兩邊都是區域網路位址（或直接找到對方）＝同一個網路 */
+function priv(a){return /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|127\.|f[cde])/i.test(a||'')||/\.local$/.test(a||'')}
+async function sniff(c){for(var i=0;i<6;i++){try{var s=await c.peerConnection.getStats(),p=null;s.forEach(function(x){if(x.type=='transport'&&x.selectedCandidatePairId)p=s.get(x.selectedCandidatePairId)});
+  if(!p)s.forEach(function(x){if(x.type=='candidate-pair'&&x.state=='succeeded'&&(x.nominated||x.selected))p=x});
+  if(p){var l=s.get(p.localCandidateId)||{},r=s.get(p.remoteCandidateId)||{};
+   rtcKind=l.candidateType=='relay'||r.candidateType=='relay'?'relay':(r.candidateType=='host'||priv(r.address||r.ip))?'lan':'p2p';return}}catch(e){}await wait(250)}rtcKind='p2p'}
+function ntfyOpen(){es=new EventSource(NTFY+'puppysprite_fd_'+ROOM+'/sse');
+ es.onopen=function(){ntfyHi()};
+ es.onmessage=async function(e){try{var d=JSON.parse(e.data),m=d.message||'';if(d.event!='message'||m.slice(0,3)!='E1.')return;var b=await open_(unb64(m.slice(3))),o=JSON.parse(DEC.decode(b));
+  if(o.bye){bye=true;pc='';ntfyOk=false;show();return}var p=pend['n'+o.id];if(p){delete pend['n'+o.id];p.a(b)}}catch(x){}}}
+var hiBusy=0;
+async function ntfyHi(){if(ntfyOk||hiBusy||rtc)return;hiBusy=1;try{await hello('ntfy');ntfyOk=true;bye=false}catch(e){}hiBusy=0;show();pump()}
+function ntfySend(id,body,small,prog){return new Promise(function(a,b){pend['n'+id]={a:a,b:b};var x=new XMLHttpRequest();
+ x.open(small?'POST':'PUT',NTFY+'puppysprite_fu_'+ROOM);if(!small)x.setRequestHeader('Filename','d.bin');
+ if(prog)x.upload.onprogress=function(e){prog(e.loaded)};
+ x.onload=function(){if(x.status>=300){delete pend['n'+id];b(Error(x.status==429?'busy':'ntfy '+x.status))}};x.onerror=function(){delete pend['n'+id];b(Error('net'))};
+ x.send(small?'E1.'+b64(body):body)})}
+async function hello(r){var o=await call(r,{op:'hi',dev:dev()});pc=o.pc||'電腦';bye=false}
+function dev(){var u=navigator.userAgent;return /iPad/.test(u)?'iPad':/iPhone/.test(u)?'iPhone':/Android/.test(u)?'Android':'手機'}
+/* ── 畫面 ── */
+function show(){var r=route(),d=$('dot');d.className=r?'ok':bye?'bad':'';
+ $('t1').textContent=r?'已連上「'+pc+'」':bye?'電腦端已關閉':'正在連電腦…';
+ $('t2').textContent=r?LABEL[kind(r)]:bye?'請在電腦重新打開「手機傳檔」，再掃一次 QR Code。':Date.now()-T00>25000?'連不上。請確認電腦的「手機傳檔」視窗還開著，再重新掃一次 QR Code。':LAN?'':'先試同一個網路直傳，不行再改用轉送（約 10 秒）';
+ $('lan').className='card'+(!LAN&&ADDR.length&&!bye&&(r=='ntfy'||r=='rtc'&&rtcKind!='lan'||!r&&Date.now()-T00>12000)&&!busy?'':' hide')}
+var T00=Date.now();
+function size(n){return n<1024?n+' B':n<MB?(n/1024).toFixed(0)+' KB':n<1024*MB?(n/MB).toFixed(1)+' MB':(n/1024/MB).toFixed(2)+' GB'}
+var Q=[],busy=false,halt=0;
+function add(files){for(var i=0;i<files.length;i++){var f=files[i],e=document.createElement('div');e.className='f';e.innerHTML='<div class="n"></div><div class="bar"><i></i></div><div class="s"><span></span><span></span></div>';
+  e.querySelector('.n').textContent=f.name;$('list').appendChild(e);var q={f:f,id:hex(8),e:e,st:'wait',ep:0};Q.push(q);draw(q,0,'等待中')}
+ $('box').className='card';pump()}
+function draw(q,n,t,right){q.n=n;q.e.className='f'+(q.st=='ok'?' ok':q.st=='bad'?' bad':'');q.e.querySelector('i').style.width=(q.f.size?Math.min(100,100*n/q.f.size):q.st=='ok'?100:0)+'%';
+ var s=q.e.querySelectorAll('.s span');s[0].textContent=t;s[1].textContent=right===undefined?size(q.f.size):right;sum()}
+function sum(){var ok=0,bad=0;Q.forEach(function(q){ok+=q.st=='ok';bad+=q.st=='bad'});var left=Q.length-ok-bad;
+ $('sum').textContent=left?'已傳 '+ok+' / '+Q.length+' 個':bad?ok+' 個完成，'+bad+' 個沒傳成功':'✅ '+ok+' 個檔案都傳到電腦了';
+ $('retry').className=bad&&!left?'':'hide';$('stop').className=left?'':'hide'}
+var WHY={space:'電腦的硬碟空間不夠',folder:'電腦的資料夾不能寫入，請在電腦換一個資料夾',stop:'已取消',gone:'檔案讀不到，請重新選一次',cloud:'檔案太大，雲端通道傳不了。請讓手機和電腦連同一個 Wi‑Fi 再傳',busy:'雲端通道太忙，請等一下再重試'};
+async function sendFile(q){q.st='go';var size_=q.f.size,tries=0,pos=0,first=true;
+ while(1){if(halt)throw Error('stop');var r=route();if(!r){if(bye)throw Error('bye');draw(q,pos,'等待連線…');await wait(500);if(++tries>240)throw Error('net');continue}
+  if(r=='ntfy'&&(size_-pos>CLOUD_MAX-cloud)){if(!hadRtc||++tries>90)throw Error('cloud');draw(q,pos,'重新連線中…');dial();await wait(1000);continue}
+  try{if(!first){var s=await call(r,{op:'q',t:q.id,ep:++q.ep});if(s.done)return s;pos=s.pos||0}first=false;
+   return await stream(q,r,pos,function(p){if(p>pos){pos=p;tries=0}})}
+  catch(e){var m=e.message;if(WHY[m])throw e;if(++tries>12)throw e;draw(q,pos,'重新連線中…');await wait(Math.min(8000,800*tries))}}}
+function stream(q,r,start,onpos){var ch=CH[r],size_=q.f.size,next=start,done=start,fly=0,dead=false,t1=performance.now(),ep=q.ep;
+ return new Promise(function(a,b){function fail(e){if(!dead){dead=true;b(e)}}
+  async function one(off){var n=Math.min(ch,size_-off),u;try{u=new Uint8Array(await q.f.slice(off,off+n).arrayBuffer())}catch(e){return fail(Error('gone'))}
+   if(dead)return;if(halt)return fail(Error('stop'));if(r=='ntfy')cloud+=n;
+   try{var o=await call(r,{op:'d',t:q.id,n:q.f.name,s:size_,m:q.f.lastModified||0,o:off,ep:ep},u,r=='ntfy'?function(x){tell(Math.min(n,x))}:null);
+    if(dead)return;if(!o.ok)return fail(Error(o.err||'pc'));fly--;done+=n;onpos(o.pos||0);tell(0);if(o.done){dead=true;return a(o)}more()}catch(e){fail(e)}}
+  function tell(x){var n=done+x,s=(performance.now()-t1)/1000;draw(q,n,LABEL[kind(r)].split(' ')[0]+' '+(size_?Math.floor(100*n/size_):100)+'%',s>.4?size((n-start)/s)+'/秒':'')}
+  function more(){while(!dead&&fly<PAR[r]&&(next<size_||(!size_&&next==start&&!fly))){fly++;var o=next;next+=Math.min(ch,size_-o)||1;one(o)}}
+  more()})}
+var lock=null;
+async function pump(){if(busy||!route())return;var q=Q.find(function(x){return x.st=='wait'});if(!q)return;busy=true;halt=0;show();
+ try{lock=await navigator.wakeLock.request('screen')}catch(e){}
+ while((q=Q.find(function(x){return x.st=='wait'}))){if(halt){q.st='bad';draw(q,0,WHY.stop);continue}
+  try{var o=await sendFile(q);q.st='ok';draw(q,q.f.size,o.name&&o.name!=q.f.name?'✅ 完成（存成 '+o.name+'）':'✅ 完成')}
+  catch(e){q.st='bad';draw(q,q.n||0,WHY[e.message]||(e.message=='bye'?'電腦端已關閉':'沒傳成功，請按下面的重試'));if(e.message=='stop'){var r=route();if(r)call(r,{op:'x',t:q.id}).catch(function(){})}}}
+ busy=false;try{lock&&lock.release()}catch(e){}show();pump()}
+$('in').onchange=function(){add(this.files);this.value=''};
+$('stop').onclick=function(){halt=1};
+$('retry').onclick=function(){Q.forEach(function(q){if(q.st=='bad'){q.st='wait';q.ep=0;q.id=hex(8);draw(q,0,'等待中')}});pump()};
+window.onbeforeunload=function(e){if(busy){e.preventDefault();e.returnValue='';return ''}};
+/* ── 開始 ── */
+if(!/^[\w-]{43}$/.test(KEY)||!ROOM){bye=true;show();$('t1').textContent='請用手機相機掃電腦上的 QR Code';$('t2').textContent='在電腦的汪汪小精靈打開「手機傳檔」就看得到。';return}
+if(ADDR.length)$('lana').href='http://'+ADDR[0]+'/#r='+ROOM+'&k='+KEY;
+async function lanHi(){try{await hello('lan');lanOk=true}catch(e){lanOk=false}show();pump()}
+if(LAN){lanHi();setInterval(lanHi,8000)}else{
+ ntfyOpen();
+ var s=document.createElement('script');s.src=window.PEER_JS||'lib/peerjs.min.js';s.onload=function(){peer=new Peer(window.PEER_OPT||{});peer.on('open',dial);peer.on('error',function(e){if(e&&e.type=='peer-unavailable')dialing=0})};document.head.appendChild(s);
+ setInterval(function(){dial();if(!rtc&&es&&es.readyState==1)ntfyHi();if(rtc&&!busy)hello('rtc').catch(rtcGone);show();pump()},window.TICK||6000)}
+setInterval(show,1000);show();
+window.__t={seal:seal,open:open_,sha:sha,hmac:hmac,state:function(){return{r:route(),k:rtcKind,q:Q.map(function(q){return q.st})}}};
+})();
+</script></body></html>
